@@ -1,0 +1,56 @@
+{
+  "entities": {
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Preferences and memories about Mahendra",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string" },
+        "nickname": { "type": "string" },
+        "relationship": { "type": "string" },
+        "interests": { "type": "string" },
+        "sassyness": { "type": "integer" },
+        "customNotes": { "type": "string" }
+      },
+      "required": ["username", "nickname", "relationship", "interests", "sassyness", "customNotes"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Logged voice-to-voice interaction sessions with Mahi",
+      "type": "object",
+      "properties": {
+        "sessionName": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "messages": { "type": "array" }
+      },
+      "required": ["sessionName", "createdAt", "messages"]
+    },
+    "VirtualFile": {
+      "title": "VirtualFile",
+      "description": "Virtual files created on the device by user or Mahi",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "content": { "type": "string" },
+        "size": { "type": "string" },
+        "category": { "type": "string" },
+        "createdAt": { "type": "integer" }
+      },
+      "required": ["name", "content", "size", "category", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/preferences/{prefId}": {
+      "schema": "UserPreferences",
+      "description": "Dynamic companion preferences document"
+    },
+    "/sessions/{sessionId}": {
+      "schema": "ChatSession",
+      "description": "Conversation logs with Mahi"
+    },
+    "/smartphone_files/{fileId}": {
+      "schema": "VirtualFile",
+      "description": "Persistent files stored on user's Virtual Smartphone"
+    }
+  }
+}
