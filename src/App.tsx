@@ -131,13 +131,15 @@ function float32ToPcm16(float32: Float32Array): ArrayBuffer {
 }
 
 /**
- * Robust base64 encoding for large Buffers/Arrays.
+ * Robust base64 encoding optimized for real-time performance.
  */
 function base64Encode(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, chunk as any);
   }
   return btoa(binary);
 }
@@ -386,6 +388,7 @@ export default function App() {
 
   // --- Database & Memory States ---
   const [showMemoryPanel, setShowMemoryPanel] = useState(false);
+  const [showNavDropdown, setShowNavDropdown] = useState(false);
   const [supabaseStatus, setSupabaseStatus] = useState<{ configured: boolean; supabaseUrl?: string }>({ configured: false });
   const [showScreenShareModal, setShowScreenShareModal] = useState(false);
   const [activeTab, setActiveTab] = useState<'prefs' | 'logs'>('prefs');
@@ -871,6 +874,7 @@ export default function App() {
   const [showMahiPhoto, setShowMahiPhoto] = useState(true);
   const [isLipSyncEnabled, setIsLipSyncEnabled] = useState(true);
   const [isBlinking, setIsBlinking] = useState(false);
+  const [virtualMicActive, setVirtualMicActive] = useState(false);
 
   // --- Virtual File Manager Sandbox States ---
   const [virtualFiles, setVirtualFiles] = useState<VirtualFile[]>([]);
@@ -909,9 +913,10 @@ export default function App() {
     let currentIdx = 0;
     const interval = setInterval(() => {
       if (currentIdx < steps.length) {
+        const step = steps[currentIdx];
         setApkCompileStep(currentIdx);
-        setApkProgress(steps[currentIdx].progress);
-        setApkCompileLogs(prev => [...prev, `[OK] ${steps[currentIdx].text}`]);
+        setApkProgress(step.progress);
+        setApkCompileLogs(prev => [...prev, `[OK] ${step.text}`]);
         currentIdx++;
       } else {
         clearInterval(interval);
@@ -1151,13 +1156,23 @@ export default function App() {
   const liveSessionRef = useRef<any>(null);
   const audioQueueRef = useRef<Float32Array[]>([]);
   const nextPlayTimeRef = useRef<number>(0);
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const screenStreamRef = useRef<MediaStream | null>(null);
   const retryCountRef = useRef<number>(0);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Auto-scroll messages
+  useEffect(() => {
+    if (messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [currentDialogue]);
 
   // --- Audio Logic ---
   const initAudio = async () => {
     if (!audioContextRef.current) {
-      audioContextRef.current = new AudioContext({ sampleRate: SAMPLE_RATE_OUT });
+      // Initialize with hardware-native sample rate for maximum stability and lower system overhead
+      audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
     }
     
     if (audioContextRef.current.state === 'suspended') {
@@ -1208,10 +1223,11 @@ export default function App() {
   const playAudioChunk = (base64Audio: string) => {
     if (!audioContextRef.current || !analyserOutRef.current) return;
     
-    // Decode base64 to pcm16
+    // Decode base64 to pcm16 using fast byte conversions
     const binaryString = atob(base64Audio);
-    const bytes = new Uint8Array(binaryString.length);
-    for (let i = 0; i < binaryString.length; i++) {
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
       bytes[i] = binaryString.charCodeAt(i);
     }
     
@@ -1227,13 +1243,31 @@ export default function App() {
     source.buffer = buffer;
     source.connect(analyserOutRef.current);
     
-    const startTime = Math.max(audioContextRef.current.currentTime, nextPlayTimeRef.current);
+    // High-performance adaptive jitter scheduling to avoid lag build-up
+    const maxBufferAhead = 0.25; // 250ms of maximum lookahead queue
+    const ctxTime = audioContextRef.current.currentTime;
+    let startTime = nextPlayTimeRef.current;
+    
+    // If schedule time is stale or in the past, align it with the present instantly
+    if (startTime < ctxTime) {
+      startTime = ctxTime;
+    }
+    
+    // If the play queue size exceeds the safety limit, perform hard latency alignment
+    if (startTime > ctxTime + maxBufferAhead) {
+      startTime = ctxTime + 0.03; // Catch up to present immediately with 30ms jitter safety margin
+    }
+    
     source.start(startTime);
     nextPlayTimeRef.current = startTime + buffer.duration;
     
+    // Add to active source tracking for instantaneous interrupt support
+    activeSourcesRef.current.add(source);
     setIsSpeaking(true);
+    
     source.onended = () => {
-      if (audioContextRef.current && audioContextRef.current.currentTime >= nextPlayTimeRef.current - 0.1) {
+      activeSourcesRef.current.delete(source);
+      if (activeSourcesRef.current.size === 0) {
         setIsSpeaking(false);
       }
     };
@@ -1242,6 +1276,16 @@ export default function App() {
   const stopSpeaking = () => {
     setIsSpeaking(false);
     nextPlayTimeRef.current = 0;
+    
+    // Instantly terminate all active playing buffer sources for clean user interruption
+    activeSourcesRef.current.forEach(source => {
+      try {
+        source.stop();
+      } catch (e) {
+        // Source already ended or failed to stop
+      }
+    });
+    activeSourcesRef.current.clear();
   };
 
   // --- Handlers for Agentic Capabilities ---
@@ -1602,13 +1646,42 @@ export default function App() {
       }
       await initAudio();
       
-      const micPermission = await navigator.mediaDevices.getUserMedia({ 
-        audio: { 
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        } 
-      });
+      let micPermission: MediaStream;
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("navigator.mediaDevices.getUserMedia is not supported or undefined in this browser environment.");
+        }
+        micPermission = await navigator.mediaDevices.getUserMedia({ 
+          audio: { 
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          } 
+        });
+        setVirtualMicActive(false);
+      } catch (micErr: any) {
+        console.warn('Real microphone not available. Falling back to a simulated silent stream to prevent app crash:', micErr);
+        
+        // Setup simple silent audio stream fallback so the remainder of the audio graph is successfully connected
+        const ctx = audioContextRef.current || new (window.AudioContext || (window as any).webkitAudioContext)();
+        if (!audioContextRef.current) {
+          audioContextRef.current = ctx;
+        }
+        const dest = ctx.createMediaStreamDestination();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0; // complete silence
+        osc.connect(gain);
+        gain.connect(dest);
+        try {
+          osc.start();
+        } catch (oscErr) {
+          // Ignore if oscillator fails to start
+        }
+        
+        micPermission = dest.stream;
+        setVirtualMicActive(true);
+      }
       streamRef.current = micPermission;
 
       // 1. Fetch latest preferences and sessions for dynamic system instruction context
@@ -1621,7 +1694,8 @@ export default function App() {
         .slice(0, 5)
         .reverse()
         .map(s => {
-          const msgs = s.messages
+          const msgs = (s.messages || [])
+            .filter(m => m && m.text)
             .slice(-10)
             .map(m => `${m.sender === 'user' ? (currentPrefs.nickname || 'Dipak') : 'Mahi'}: "${m.text}"`)
             .join('\n');
@@ -1875,13 +1949,15 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
 
             // Handle Transcription
             // Model output text
-            const modelText = message.serverContent?.modelTurn?.parts?.find((p: any) => p.text)?.text;
+            const modelParts = message.serverContent?.modelTurn?.parts;
+            const modelText = Array.isArray(modelParts) ? modelParts.find((p: any) => p && p.text)?.text : undefined;
             if (modelText) {
               setTranscription(prev => ({ ...prev, mahi: modelText }));
             }
             
             // User input transcription (if enabled)
-            const userText = message.serverContent?.userTurn?.parts?.find((p: any) => p.text)?.text 
+            const userParts = message.serverContent?.userTurn?.parts;
+            const userText = (Array.isArray(userParts) ? userParts.find((p: any) => p && p.text)?.text : undefined)
                           || message.clientContent?.transcription 
                           || message.serverContent?.transcription?.text;
             if (userText) {
@@ -1892,7 +1968,7 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
               stopSpeaking();
             }
             
-            if (message.toolCall) {
+            if (message.toolCall && Array.isArray(message.toolCall.functionCalls)) {
               for (const call of message.toolCall.functionCalls) {
                 let result;
                 if (call.name === 'openWebsite') {
@@ -2150,7 +2226,7 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
   const stopMahi = () => {
     setIsActive(false);
     setIsListening(false);
-    setIsSpeaking(false);
+    stopSpeaking();
     
     // Commit any unsaved last exchange turns before exiting
     const userTxt = tempUserTextRef.current.trim();
@@ -2284,182 +2360,16 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
           </motion.div>
         )}
       </AnimatePresence>
-      <div className="absolute inset-0 z-0 pointer-events-none">
-        <motion.div 
-          animate={{ opacity: [0.1, 0.2, 0.1] }}
-          transition={{ duration: 8, repeat: Infinity }}
-          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[900px] h-[900px] blur-[80px]"
-          style={{ background: `radial-gradient(circle, ${theme.bgGlow} 0%, rgba(0,0,0,0) 70%)` }}
-        />
-        <div className="absolute inset-0 opacity-40" style={{ backgroundImage: `linear-gradient(${theme.primary}05 1px,transparent_1px),linear-gradient(90deg,${theme.primary}05 1px,transparent_1px)`, backgroundSize: '100px 100px' }} />
-      </div>
+      {/* Clean solid background: removed grid patterns and radial glows as per request */}
       
-      {/* Header HUD */}
+      {/* Header HUD - Minimal keeping only the MAHI text */}
       <div className="absolute top-0 left-0 right-0 p-8 flex justify-between items-start z-50 pointer-events-none">
         <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-3">
-            <motion.div 
-              animate={isActive ? { scale: [1, 1.5, 1], opacity: [1, 0.7, 1] } : { opacity: 0.3 }}
-              transition={{ duration: 2, repeat: Infinity }}
-              className="w-2.5 h-2.5 rounded-full"
-              style={{ backgroundColor: theme.primary, boxShadow: `0 0 15px ${theme.primary}` }}
-            />
-            <h1 className="text-xl font-bold tracking-[6px] text-white uppercase opacity-90">MAHI</h1>
-          </div>
-          <div className="flex gap-4 text-[9px] uppercase tracking-[3px] font-mono" style={{ color: `${theme.primary}99` }}>
-            <span>CORE_OS_v3.2</span>
-            <span>|</span>
-            <span style={{ color: theme.secondary }}>{isActive ? (isListening ? 'Awaiting Audio' : 'Processing') : 'Locked'}</span>
-          </div>
-        </div>
-
-        {/* HUD Controls */}
-        <div className="flex items-center gap-4 pointer-events-auto">
-          {/* Memory Core Toggle Button */}
-          <motion.button
-            onClick={() => {
-              // Reload sessions & preferences when opening
-              if (authReady) {
-                getPreferences().then(setPrefsState).catch(console.error);
-                getAllSessions().then(setPastSessions).catch(console.error);
-              }
-              setShowMemoryPanel(true);
-              setShowPhoneControl(false);
-              setShowEQPanel(false);
-              setShowTestPanel(false);
-            }}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className="flex items-center gap-2 bg-black/60 border border-white/10 hover:border-purple-500/50 px-3.5 py-2 rounded-xl text-xs font-mono tracking-widest text-[#D8B4FE] backdrop-blur-xl shadow-lg transition-all cursor-pointer"
-          >
-            <Brain size={14} className="text-purple-400 animate-pulse" />
-            <span>Memory Core</span>
-          </motion.button>
-
-          {/* EQ Monitor/Empathy Radar Toggle */}
-          <motion.button
-            onClick={() => {
-              setShowEQPanel(prev => !prev);
-              setShowPhoneControl(false);
-              setShowMemoryPanel(false);
-              setShowTestPanel(false);
-            }}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className={`flex items-center gap-2 bg-black/60 border px-3.5 py-2 rounded-xl text-xs font-mono tracking-widest backdrop-blur-xl shadow-lg transition-all cursor-pointer ${
-              showEQPanel 
-                ? 'border-emerald-500 text-emerald-300' 
-                : 'border-white/10 text-emerald-200/80 hover:border-emerald-500/50'
-            }`}
-          >
-            <HeartHandshake size={14} className={showEQPanel ? "text-emerald-400" : "text-zinc-400"} />
-            <span>EQ Monitor</span>
-          </motion.button>
-
-          {/* Virtual Phone Controller Toggle */}
-          <motion.button
-            onClick={() => {
-              setShowPhoneControl(prev => !prev);
-              setShowMemoryPanel(false);
-              setShowEQPanel(false);
-              setShowTestPanel(false);
-            }}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className={`flex items-center gap-2 bg-black/60 border px-3.5 py-2 rounded-xl text-xs font-mono tracking-widest backdrop-blur-xl shadow-lg transition-all cursor-pointer ${
-              showPhoneControl 
-                ? 'border-blue-500 text-blue-300' 
-                : 'border-white/10 text-blue-200/80 hover:border-blue-500/50'
-            }`}
-          >
-            <Smartphone size={14} className={showPhoneControl ? "text-blue-400 animate-bounce" : "text-zinc-400"} />
-            <span>Virtual Phone</span>
-          </motion.button>
-
-          {/* Camera/Vision Toggle */}
-          <motion.button
-            onClick={() => {
-              setIsCameraActive(prev => !prev);
-              setShowTestPanel(false);
-            }}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className={`flex items-center gap-2 bg-black/60 border px-3.5 py-2 rounded-xl text-xs font-mono tracking-widest backdrop-blur-xl shadow-lg transition-all cursor-pointer ${
-              isCameraActive 
-                ? 'border-teal-500 text-teal-300' 
-                : 'border-white/10 text-teal-200/80 hover:border-teal-500/50'
-            }`}
-          >
-            {isCameraActive ? <Video size={14} className="text-teal-400 animate-pulse" /> : <VideoOff size={14} className="text-zinc-400" />}
-            <span>Vision Link</span>
-          </motion.button>
-
-          {/* Photo Override / Avatar Mode Toggle */}
-          <motion.button
-            onClick={() => setShowMahiPhoto(prev => !prev)}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className={`flex items-center gap-2 bg-black/60 border px-3.5 py-2 rounded-xl text-xs font-mono tracking-widest backdrop-blur-xl shadow-lg transition-all cursor-pointer ${
-              showMahiPhoto 
-                ? 'border-indigo-500 text-indigo-300' 
-                : 'border-white/10 text-indigo-200/80 hover:border-indigo-500/50'
-            }`}
-          >
-            {showMahiPhoto ? <User size={14} className="text-indigo-400 animate-pulse" /> : <EyeOff size={14} className="text-zinc-500" />}
-            <span>{showMahiPhoto ? "Photo Avatar" : "Hologram Orb"}</span>
-          </motion.button>
-
-          {/* Automated System Diagnostics Button */}
-          <motion.button
-            onClick={() => {
-              setShowTestPanel(prev => !prev);
-              setShowPhoneControl(false);
-              setShowMemoryPanel(false);
-              setShowEQPanel(false);
-            }}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className={`flex items-center gap-2 bg-black/60 border px-3.5 py-2 rounded-xl text-xs font-mono tracking-widest backdrop-blur-xl shadow-lg transition-all cursor-pointer ${
-              showTestPanel 
-                ? 'border-fuchsia-500 text-fuchsia-300' 
-                : 'border-white/10 text-fuchsia-200/80 hover:border-fuchsia-500/50'
-            }`}
-          >
-            <Gauge size={14} className={showTestPanel ? "text-fuchsia-400 animate-spin" : "text-zinc-400"} />
-            <span>Auto Test</span>
-          </motion.button>
-
-          {/* Theme Switcher */}
-          <div className="flex gap-1.5 bg-black/40 p-1.5 rounded-xl border border-white/5 backdrop-blur-md">
-            {Object.entries(THEMES).map(([id, t]) => (
-              <motion.button
-                key={id}
-                onClick={() => setCurrentTheme(id as any)}
-                whileHover={{ scale: 1.15 }}
-                whileTap={{ scale: 0.9 }}
-                className={`w-5.5 h-5.5 rounded-full border-2 transition-all cursor-pointer ${currentTheme === id ? 'border-white scale-110' : 'border-transparent'}`}
-                style={{ backgroundColor: t.primary }}
-                title={t.name}
-              />
-            ))}
-          </div>
-        </div>
-        
-        <div className="bg-white/5 border border-white/10 backdrop-blur-md px-5 py-3 rounded-xl flex flex-col justify-center items-center text-center font-mono select-none" style={{ minWidth: '95px' }}>
-          <div className="text-[10px] font-bold tracking-widest text-white/90 leading-tight">
-            {(prefsState?.nickname || 'दीपक').toUpperCase()}'S
-          </div>
-          <div className="text-[10px] font-bold tracking-widest text-white/90 leading-tight mt-0.5">
-            VIRTUAL
-          </div>
-          <div className="text-[9px] font-semibold tracking-widest leading-tight mt-1" style={{ color: theme.secondary }}>
-            SYSTEM
-          </div>
-          <div className="text-[9px] font-semibold tracking-widest leading-tight mt-0.5" style={{ color: theme.primary }}>
-            ACTIVE
-          </div>
+          <h1 className="text-xl font-bold tracking-[6px] text-white uppercase opacity-90">MAHI</h1>
         </div>
       </div>
+
+      {/* Navigation Dock and Theme Switcher removed as per request */}
 
       {/* MiniGames Overlay */}
       <MiniGames 
@@ -2475,425 +2385,160 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
         }}
       />
 
-      {/* Main Visual Container */}
-      <div className="absolute inset-0 flex justify-center items-center z-10 pointer-events-none">
-          {/* Character Container - Static for higher quality focus */}
-          <motion.div 
-            className="relative h-full flex items-center justify-center"
-            initial={{ opacity: 0 }}
-            animate={{ 
-              opacity: expression === 'heartbroken' ? 0.85 : 1,
-              x: expression === 'heartbroken' ? [0, -4, 4, -4, 4, 0] : 0,
-              y: expression === 'heartbroken' ? [0, 3, 0, 3, 0] : 0,
-              filter: expression === 'heartbroken' ? 'brightness(0.7) contrast(1.1)' : 'brightness(1) contrast(1)'
+      {/* Main Cognitive Central Animation */}
+      <div className="absolute inset-0 flex flex-col justify-center items-center z-10 pointer-events-none p-4 select-none">
+        <div className="relative flex flex-col items-center justify-center pointer-events-auto">
+          {/* Decorative Outer Pulsing Glow */}
+          <motion.div
+            animate={{
+              scale: isSpeaking ? [1, 1.15, 1] : [1, 1.05, 1],
+              opacity: isSpeaking ? [0.15, 0.35, 0.15] : [0.1, 0.2, 0.1]
             }}
-            transition={{
-              x: { duration: 0.3, repeat: expression === 'heartbroken' ? Infinity : 0 },
-              y: { duration: 0.2, repeat: expression === 'heartbroken' ? Infinity : 0 },
-              opacity: { duration: 0.5 },
-              filter: { duration: 0.5 }
+            transition={{ duration: 3, repeat: Infinity, ease: "easeInOut" }}
+            className="absolute w-[360px] h-[360px] rounded-full blur-[30px]"
+            style={{ backgroundColor: theme.primary }}
+          />
+
+          {/* Outer Rotating Glowing Ring */}
+          <motion.div
+            animate={{ rotate: 360 }}
+            transition={{ duration: 16, repeat: Infinity, ease: "linear" }}
+            className="absolute w-[300px] h-[300px] rounded-full border border-dashed"
+            style={{ 
+              borderColor: `${theme.primary}55`,
+              borderTopColor: theme.secondary,
+              borderBottomColor: theme.secondary,
+              boxShadow: `0 0 50px ${theme.primary}15`
+            }}
+          />
+
+          {/* Middle Counter-Rotating Dotted Ring */}
+          <motion.div
+            animate={{ rotate: -360 }}
+            transition={{ duration: 10, repeat: Infinity, ease: "linear" }}
+            className="absolute w-[250px] h-[250px] rounded-full border-2 border-dotted"
+            style={{ 
+              borderColor: `${theme.secondary}77`,
+              borderLeftColor: theme.primary,
+              borderRightColor: theme.primary
+            }}
+          />
+
+          {/* Inner Solid Border Ring */}
+          <motion.div 
+            animate={{
+              scale: isSpeaking ? [0.98, 1.04, 0.98] : [1, 1.01, 1]
+            }}
+            transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+            className="absolute w-[200px] h-[200px] rounded-full border border-white/15 flex flex-col items-center justify-center bg-black/60 backdrop-blur-2xl shadow-[0_0_60px_rgba(0,0,0,0.8)]"
+            style={{
+              borderColor: `${theme.primary}33`,
+              boxShadow: `0 0 80px ${theme.primary}25`
             }}
           >
-            {/* Soft Ambient Glow */}
-            <div className="absolute inset-x-0 top-1/4 bottom-1/4 blur-[120px] rounded-full z-0" style={{ backgroundColor: theme.bgGlow }} />
-
-            {/* Circular Holographic Core Wrapper (Clips standard square photos perfectly) */}
-            <div className="relative w-[340px] h-[340px] md:w-[460px] md:h-[460px] rounded-full overflow-hidden border-2 border-white/10 bg-slate-900/40 backdrop-blur-[2px] shadow-[0_0_50px_rgba(0,0,0,0.8)] flex items-center justify-center relative z-10" style={{ borderColor: `${theme.primary}44`, boxShadow: `0 0 50px ${theme.bgGlow}, inset 0 0 30px ${theme.primary}11` }}>
-              <motion.div 
-                className="relative w-full h-full flex items-center justify-center"
-                animate={{ 
-                  scale: isSpeaking ? [1.03, 1.05, 1.03] : [1.01, 1.025, 1.01],
-                  y: isSpeaking ? [0, -3, 1, -2, 0] : [2, -2, 2],
-                  rotate: isSpeaking ? [-0.6, 0.8, -0.4, 0.6, -0.6] : [-0.3, 0.3, -0.3],
-                }}
-                transition={{ 
-                  scale: { duration: isSpeaking ? 2.5 : 4.5, repeat: Infinity, ease: "easeInOut" },
-                  y: { duration: isSpeaking ? 2.5 : 4.5, repeat: Infinity, ease: "easeInOut" },
-                  rotate: { duration: isSpeaking ? 3.0 : 5.5, repeat: Infinity, ease: "easeInOut" }
+            {/* Pulsing Central Core */}
+            <motion.div 
+              animate={{
+                opacity: isSpeaking ? [0.9, 1, 0.9] : [0.8, 0.95, 0.8],
+              }}
+              transition={{
+                duration: isSpeaking ? 1.5 : 3.0,
+                repeat: Infinity,
+                ease: "easeInOut"
+              }}
+              className="flex flex-col items-center justify-center"
+            >
+              <h1 
+                className="text-4xl font-extrabold tracking-[10px] text-white uppercase pl-[10px] select-none text-center"
+                style={{
+                  textShadow: isSpeaking 
+                    ? `0 0 25px ${theme.primary}, 0 0 50px ${theme.secondary}`
+                    : `0 0 15px ${theme.primary}88`
                 }}
               >
-                {showMahiPhoto ? (
-                  <Fragment>
-                    {/* Base Image (Mahi Visual) */}
-                    <motion.img 
-                      key={currentVisual}
-                      src={currentVisual || DEFAULT_VISUAL} 
-                      onError={() => setCurrentVisual(DEFAULT_VISUAL)}
-                      initial={{ opacity: 0, scale: 0.98 }}
-                      animate={{ 
-                        opacity: 1,
-                        scale: 1
-                      }}
-                      transition={{ 
-                        duration: 0.6,
-                        ease: "easeOut"
-                      }}
-                      alt="Mahi Visual" 
-                      className="w-full h-full object-cover object-top relative z-10"
-                      style={{ filter: `drop-shadow(0 0 15px ${theme.glow})` }}
-                      referrerPolicy="no-referrer"
-                    />
-
-                    {/* Mouth Open Overlay (Responsive to audio) */}
-                    <motion.img 
-                      src={ANIME_GIRL_MOUTH_OPEN}
-                      alt="Mahi Talking"
-                      animate={{ 
-                        opacity: (isSpeaking && isLipSyncEnabled) ? Math.min(1, outputLevel * 8) : 0,
-                      }}
-                      className="absolute inset-0 w-full h-full object-cover object-top z-20 pointer-events-none"
-                      referrerPolicy="no-referrer"
-                    />
-
-                    {/* Eyes Closed/Blink Overlay - Also used for Sad/Sobbing effect */}
-                    <motion.img 
-                      src={ANIME_GIRL_EYES_CLOSED}
-                      alt="Mahi Blink"
-                      animate={{ 
-                        opacity: (isBlinking || expression === 'sad' || expression === 'heartbroken') ? 1 : 0
-                      }}
-                      transition={{ duration: (expression === 'sad' || expression === 'heartbroken') ? 0.4 : 0.05 }}
-                      className="absolute inset-0 w-full h-full object-cover object-top z-30 pointer-events-none"
-                      referrerPolicy="no-referrer"
-                    />
-                  </Fragment>
-                ) : (
-                  /* GORGEOUS HIGH-TECH COGNITIVE ORB VISUALIZER */
-                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden">
-                    {/* Concentric Sci-Fi Rotating Orbits */}
-                    <motion.div 
-                      className="absolute w-[85%] h-[85%] rounded-full border border-dashed"
-                      style={{ borderColor: `${theme.primary}22` }}
-                      animate={{ rotate: 360 }}
-                      transition={{ duration: 30, repeat: Infinity, ease: "linear" }}
-                    />
-                    <motion.div 
-                      className="absolute w-[75%] h-[75%] rounded-full border border-dashed"
-                      style={{ borderColor: `${theme.secondary}33` }}
-                      animate={{ rotate: -360 }}
-                      transition={{ duration: 24, repeat: Infinity, ease: "linear" }}
-                    />
-                    
-                    {/* Multiple wave expansion circles responding to speaker speech or mic sound */}
-                    <AnimatePresence>
-                      {animState === 'speaking' && (
-                        <Fragment>
-                          <motion.div 
-                            initial={{ scale: 0.8, opacity: 0.8 }}
-                            animate={{ scale: 1.5 + outputLevel * 1.5, opacity: 0 }}
-                            exit={{ opacity: 0 }}
-                            transition={{ duration: 1.5, repeat: Infinity, ease: "easeOut" }}
-                            className="absolute rounded-full w-48 h-48 border animate-pulse"
-                            style={{ borderColor: theme.primary, filter: `blur(4px)` }}
-                          />
-                          <motion.div 
-                            initial={{ scale: 0.9, opacity: 0.6 }}
-                            animate={{ scale: 1.3 + outputLevel * 0.8, opacity: 0 }}
-                            exit={{ opacity: 0 }}
-                            transition={{ duration: 2.0, repeat: Infinity, ease: "easeOut", delay: 0.5 }}
-                            className="absolute rounded-full w-48 h-48 border animate-pulse"
-                            style={{ borderColor: theme.secondary, filter: `blur(2px)` }}
-                          />
-                        </Fragment>
-                      )}
-                    </AnimatePresence>
-                    
-                    {/* Ring 1 - Outer Pulsing Boundary */}
-                    <motion.div 
-                      className="absolute rounded-full flex items-center justify-center"
-                      style={{ 
-                        width: '58%', 
-                        height: '58%', 
-                        border: `2px solid ${theme.primary}55`, 
-                        boxShadow: `0 0 25px ${theme.primary}22` 
-                      }}
-                      animate={{
-                        scale: animState === 'speaking' 
-                          ? 1 + outputLevel * 0.3
-                          : animState === 'listening' 
-                            ? 1 + micLevel * 0.4
-                            : [1, 1.05, 1],
-                      }}
-                      transition={{ duration: 2, repeat: animState === 'idle' ? Infinity : 0, ease: "easeInOut" }}
-                    />
-
-                    {/* Ring 2 - Inner Orbit */}
-                    <motion.div 
-                      className="absolute rounded-full"
-                      style={{ 
-                        width: '45%', 
-                        height: '45%', 
-                        border: `1px dashed ${theme.secondary}77`,
-                        boxShadow: `inset 0 0 15px ${theme.secondary}11`
-                      }}
-                      animate={{
-                        rotate: animState === 'speaking' ? 180 : -180,
-                        scale: animState === 'speaking' 
-                          ? 1 - outputLevel * 0.15
-                          : animState === 'listening' 
-                            ? 1 - micLevel * 0.2
-                            : 1
-                      }}
-                    />
-
-                    {/* Glowing Core Energy Ball with custom gradients and stateful blur maps */}
-                    <motion.div 
-                      className="absolute rounded-full flex items-center justify-center shadow-2xl"
-                      style={{ 
-                        width: '32%', 
-                        height: '32%', 
-                        background: animState === 'listening'
-                          ? `radial-gradient(circle, ${theme.secondary} 0%, ${theme.secondary}55 60%, transparent 100%)`
-                          : `radial-gradient(circle, ${theme.primary} 0%, ${theme.primary}55 60%, transparent 100%)`, 
-                        boxShadow: animState === 'listening'
-                          ? `0 0 50px ${theme.secondary}, inset 0 0 15px rgba(255,255,255,0.7)`
-                          : `0 0 50px ${theme.primary}, inset 0 0 15px rgba(255,255,255,0.7)`
-                      }}
-                      animate={{
-                        scale: animState === 'speaking' 
-                          ? [1, 1.22 + (outputLevel * 1.5), 1] 
-                          : animState === 'listening' 
-                            ? [1, 1.15 + (micLevel * 1.8), 1] 
-                            : [1, 1.05, 1],
-                      }}
-                      transition={{
-                        duration: animState === 'idle' ? 3 : 0.25,
-                        repeat: animState === 'idle' ? Infinity : 0,
-                        ease: "easeInOut"
-                      }}
-                    >
-                      {/* Active holographic sparkle element */}
-                      <Sparkles className="w-5 h-5 text-white animate-pulse" />
-                    </motion.div>
-
-                    {/* Tiny particle satellites orbiting around core */}
-                    <motion.div 
-                      className="absolute w-2 h-2 rounded-full"
-                      style={{ backgroundColor: theme.primary }}
-                      animate={{
-                        x: [40, -40, 40],
-                        y: [-25, 25, -25],
-                        scale: [0.8, 1.2, 0.8]
-                      }}
-                      transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
-                    />
-                    <motion.div 
-                      className="absolute w-1.5 h-1.5 rounded-full"
-                      style={{ backgroundColor: theme.secondary }}
-                      animate={{
-                        x: [-50, 50, -50],
-                        y: [30, -30, 30],
-                        scale: [1.2, 0.7, 1.2]
-                      }}
-                      transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
-                    />
-                  </div>
-                )}
-              </motion.div>
-            </div>
-
-            {/* Expression Overlays (Subtle Glows) */}
-            <AnimatePresence>
-              {expression === 'thinking' && (
-                <Fragment key="exp-thinking">
-                  <motion.div 
-                    initial={{ opacity: 0 }} 
-                    animate={{ opacity: 0.3 }} 
-                    exit={{ opacity: 0 }} 
-                    className="absolute top-1/4 left-1/4 w-[50%] h-[50%] bg-indigo-500/20 blur-[80px] rounded-full z-0 p-4"
-                  >
-                    <motion.div 
-                      key="thinking-spin"
-                      animate={{ rotate: 360 }}
-                      transition={{ duration: 4, repeat: Infinity, ease: "linear" }}
-                      className="w-full h-full border-2 border-dashed border-indigo-400/30 rounded-full"
-                    />
-                  </motion.div>
-                  <motion.div 
-                    key="thinking-aura"
-                    initial={{ opacity: 0 }} 
-                    animate={{ opacity: [0.05, 0.15, 0.05] }} 
-                    transition={{ duration: 3, repeat: Infinity }}
-                    className="absolute inset-0 bg-white/10 blur-[120px] z-5" 
-                  />
-                </Fragment>
-              )}
-              {expression === 'happy' && (
-                <Fragment key="exp-happy">
-                  {/* Subtle blush overlays on standard avatar */}
-                  <motion.div key="happy-blush-l" initial={{ opacity: 0 }} animate={{ opacity: 0.25 }} exit={{ opacity: 0 }} className="absolute top-[52%] left-[30%] w-[12%] h-[6%] bg-pink-400/35 blur-[15px] rounded-full z-40 pointer-events-none" />
-                  <motion.div key="happy-blush-r" initial={{ opacity: 0 }} animate={{ opacity: 0.25 }} exit={{ opacity: 0 }} className="absolute top-[52%] left-[58%] w-[12%] h-[6%] bg-pink-400/35 blur-[15px] rounded-full z-40 pointer-events-none" />
-
-                  {/* Bubble Pink/Golden Halo Glow */}
-                  <motion.div 
-                    key="happy-halo"
-                    initial={{ opacity: 0, scale: 0.8 }} 
-                    animate={{ opacity: [0.15, 0.3, 0.15], scale: [1, 1.05, 1] }} 
-                    transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
-                    className="absolute inset-0 bg-gradient-to-tr from-pink-500/10 via-amber-400/5 to-rose-500/15 blur-[100px] z-5 pointer-events-none" 
-                  />
-
-                  {/* Floating Hearts & Sparkles Particles (Emitted from the center/bottom) */}
-                  <div className="absolute inset-0 z-30 pointer-events-none overflow-hidden flex items-center justify-center">
-                    {[
-                      { id: 1, x: -70, y: 120, delay: 0.1, duration: 3.5, size: 24, rotate: -15, color: 'text-pink-400' },
-                      { id: 2, x: 80, y: 150, delay: 0.7, duration: 4.2, size: 16, rotate: 12, color: 'text-rose-400' },
-                      { id: 3, x: -30, y: 80, delay: 1.5, duration: 3.8, size: 20, rotate: -8, color: 'text-pink-300' },
-                      { id: 4, x: 40, y: 100, delay: 2.2, duration: 4.5, size: 14, rotate: 20, color: 'text-red-400' },
-                      { id: 5, x: -90, y: 180, delay: 0.4, duration: 5.0, size: 18, rotate: -25, color: 'text-rose-300' },
-                      { id: 6, x: 100, y: 60, delay: 1.9, duration: 3.9, size: 22, rotate: 5, color: 'text-pink-400' }
-                    ].map((p) => (
-                      <motion.div
-                        key={`happy-heart-${p.id}`}
-                        initial={{ opacity: 0, y: p.y + 100, x: p.x, scale: 0.5, rotate: p.rotate }}
-                        animate={{ 
-                          opacity: [0, 0.9, 0.9, 0], 
-                          y: p.y - 180, 
-                          x: [p.x, p.x + (p.id % 2 === 0 ? 15 : -15), p.x],
-                          scale: [0.5, 1.1, 1, 0.6] 
-                        }}
-                        transition={{ 
-                          duration: p.duration, 
-                          repeat: Infinity, 
-                          delay: p.delay, 
-                          ease: "easeInOut" 
-                        }}
-                        className={`absolute ${p.color} filter drop-shadow-[0_0_8px_rgba(244,63,94,0.5)]`}
-                      >
-                        {p.id % 2 === 0 ? <Heart size={p.size} fill="currentColor" /> : <Sparkles size={p.size} />}
-                      </motion.div>
-                    ))}
-                  </div>
-                </Fragment>
-              )}
-              {expression === 'caring' && (
-                <Fragment key="exp-caring">
-                  {/* Calming emerald/rose aura layer */}
-                  <motion.div 
-                    key="caring-ambient"
-                    initial={{ opacity: 0 }} 
-                    animate={{ opacity: [0.15, 0.35, 0.15] }} 
-                    transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
-                    className="absolute inset-0 bg-gradient-to-b from-teal-500/10 via-emerald-400/5 to-pink-500/10 blur-[110px] z-5 pointer-events-none" 
-                  />
-
-                  {/* Soft blush highlights */}
-                  <motion.div key="caring-blush-l" initial={{ opacity: 0 }} animate={{ opacity: 0.18 }} exit={{ opacity: 0 }} className="absolute top-[52%] left-[30%] w-[12%] h-[6%] bg-rose-400/20 blur-[18px] rounded-full z-40 pointer-events-none" />
-                  <motion.div key="caring-blush-r" initial={{ opacity: 0 }} animate={{ opacity: 0.18 }} exit={{ opacity: 0 }} className="absolute top-[52%] left-[58%] w-[12%] h-[6%] bg-rose-400/20 blur-[18px] rounded-full z-40 pointer-events-none" />
-
-                  {/* Rippling Soundwaves of Compassion / Care Rings around Core */}
-                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-                    {[1, 2].map((ring) => (
-                      <motion.div
-                        key={`caring-ring-${ring}`}
-                        initial={{ scale: 0.7, opacity: 0 }}
-                        animate={{ 
-                          scale: [0.8, 1.45], 
-                          opacity: [0, 0.55, 0] 
-                        }}
-                        transition={{ 
-                          duration: 3.5, 
-                          repeat: Infinity, 
-                          delay: ring * 1.7, 
-                          ease: "easeOut" 
-                        }}
-                        className="absolute rounded-full w-[48%] h-[48%] border"
-                        style={{ 
-                          borderColor: ring === 1 ? 'rgba(52, 211, 153, 0.35)' : 'rgba(244, 114, 182, 0.3)',
-                          boxShadow: ring === 1 ? '0 0 20px rgba(52, 211, 153, 0.15)' : '0 0 20px rgba(244, 114, 182, 0.15)',
-                          filter: 'blur(1px)'
-                        }}
-                      />
-                    ))}
-                  </div>
-
-                  {/* Warm Floating Comfort Sparkles & Hearts */}
-                  <div className="absolute inset-0 z-30 pointer-events-none overflow-hidden flex items-center justify-center">
-                    {[
-                      { id: 1, x: -50, y: 140, delay: 0.3, duration: 4.5, size: 20, rotate: -10, color: 'text-emerald-300' },
-                      { id: 2, x: 60, y: 100, delay: 1.2, duration: 5.0, size: 18, rotate: 15, color: 'text-pink-300' },
-                      { id: 3, x: -80, y: 90, delay: 2.2, duration: 4.2, size: 15, rotate: -5, color: 'text-teal-300' },
-                      { id: 4, x: 30, y: 160, delay: 0.8, duration: 4.8, size: 22, rotate: 18, color: 'text-rose-200' },
-                      { id: 5, x: 90, y: 120, delay: 2.8, duration: 4.0, size: 16, rotate: -12, color: 'text-emerald-200' }
-                    ].map((p) => (
-                      <motion.div
-                        key={`caring-item-${p.id}`}
-                        initial={{ opacity: 0, y: p.y + 80, x: p.x, scale: 0.6, rotate: p.rotate }}
-                        animate={{ 
-                          opacity: [0, 0.8, 0.8, 0], 
-                          y: p.y - 150, 
-                          x: [p.x, p.x + (p.id % 2 === 0 ? 10 : -10), p.x],
-                          scale: [0.6, 1.0, 1.0, 0.7] 
-                        }}
-                        transition={{ 
-                          duration: p.duration, 
-                          repeat: Infinity, 
-                          delay: p.delay, 
-                          ease: "easeInOut" 
-                        }}
-                        className={`absolute ${p.color} filter drop-shadow-[0_0_6px_rgba(52,211,153,0.3)]`}
-                      >
-                        {p.id % 2 === 0 ? <Heart size={p.size} fill="currentColor" className="opacity-80" /> : <Sparkles size={p.size} />}
-                      </motion.div>
-                    ))}
-                  </div>
-                </Fragment>
-              )}
-              {(expression === 'sad' || expression === 'heartbroken') && (
-                <Fragment key="exp-sad-hb">
-                  <motion.div 
-                    key="sad-bg"
-                    initial={{ opacity: 0 }} 
-                    animate={{ opacity: [0.2, expression === 'heartbroken' ? 0.8 : 0.4, 0.2] }} 
-                    transition={{ duration: 1.2, repeat: Infinity }}
-                    className={`absolute inset-0 ${expression === 'heartbroken' ? 'bg-indigo-950/60' : 'bg-blue-500/20'} blur-[120px] z-5`} 
-                  />
-                  {expression === 'heartbroken' && (
-                    <div key="hb-vignette" className="absolute inset-0 z-50 pointer-events-none overflow-hidden">
-                      <div className="absolute inset-0 bg-radial-gradient from-transparent via-indigo-900/10 to-indigo-950/40" />
-                    </div>
-                  )}
-                </Fragment>
-              )}
-              {expression === 'excited' && (
-                <motion.div 
-                  key="exp-excited"
-                  initial={{ opacity: 0 }} 
-                  animate={{ scale: [1, 1.1, 1], opacity: 0.15 }} 
-                  className="absolute inset-0 bg-yellow-400/10 blur-[80px] z-5" 
-                />
-              )}
-              {expression === 'embarrassed' && (
-                <Fragment key="exp-embarrassed">
-                  <motion.div key="emb-blush-l" initial={{ opacity: 0 }} animate={{ opacity: 0.5 }} exit={{ opacity: 0 }} className="absolute top-[52%] left-[32%] w-[10%] h-[5%] bg-red-600/30 blur-[25px] rounded-full z-40" />
-                  <motion.div key="emb-blush-r" initial={{ opacity: 0 }} animate={{ opacity: 0.5 }} exit={{ opacity: 0 }} className="absolute top-[52%] left-[58%] w-[10%] h-[5%] bg-red-600/30 blur-[25px] rounded-full z-40" />
-                </Fragment>
-              )}
-              {expression === 'surprised' && (
-                <motion.div 
-                  key="exp-surprised"
-                  initial={{ opacity: 0, scale: 0.8 }} 
-                  animate={{ opacity: 0.1, scale: 1.5 }} 
-                  exit={{ opacity: 0 }}
-                  className="absolute inset-0 bg-white/20 blur-[100px] z-5" 
-                />
-              )}
-              {expression === 'confused' && (
-                <motion.div 
-                  key="exp-confused"
-                  initial={{ opacity: 0 }} 
-                  animate={{ opacity: [0.1, 0.2, 0.1] }} 
-                  transition={{ duration: 2, repeat: Infinity }}
-                  className="absolute inset-0 bg-indigo-500/10 blur-[100px] z-5" 
-                />
-              )}
-            </AnimatePresence>
+                MAHI
+              </h1>
+              
+              {/* Dynamic status subtext inside core */}
+              <span 
+                className="text-[9px] font-mono tracking-[4px] uppercase text-zinc-400 mt-2.5 transition-colors duration-300"
+                style={{ color: isActive ? (isSpeaking ? theme.secondary : theme.primary) : '#A1A1AA' }}
+              >
+                {isActive ? (isSpeaking ? 'Speaking' : isListening ? 'Listening' : 'Ready') : 'Standby'}
+              </span>
+            </motion.div>
           </motion.div>
+        </div>
       </div>
 
       {/* Bottom HUD */}
-      <div className="absolute bottom-0 left-0 right-0 h-60 bg-gradient-to-t from-black via-black/80 to-transparent flex flex-col items-center justify-end pb-12 z-40">
+      <div className="absolute bottom-0 left-0 right-0 h-auto min-h-60 bg-gradient-to-t from-black via-black/90 to-transparent flex flex-col items-center justify-end pb-12 z-40">
         
+        {/* Real-time Subtitles / Dialog Caption Overlay */}
+        {(transcription.user || transcription.mahi) && (
+          <motion.div 
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="w-[90%] max-w-md bg-black/75 border border-white/5 backdrop-blur-xl p-4 rounded-2xl flex flex-col gap-2 shadow-[0_8px_32px_rgba(0,0,0,0.6)] mb-4 pointer-events-auto select-text z-50 text-left"
+          >
+            {transcription.user && (
+              <div className="flex gap-2 items-start text-left">
+                <span className="text-[9px] uppercase font-mono text-purple-400 mt-0.5 tracking-[1px] select-none shrink-0 font-bold">{prefsState.nickname || 'You'}:</span>
+                <p className="text-white text-xs leading-relaxed">{transcription.user}</p>
+              </div>
+            )}
+            {transcription.mahi && (
+              <div className="flex gap-2 items-start text-left border-t border-white/5 pt-2">
+                <span className="text-[9px] uppercase font-mono text-[#60A5FA] mt-0.5 tracking-[1px] select-none shrink-0 font-bold">Mahi:</span>
+                <p className="text-zinc-200 text-xs leading-relaxed">{transcription.mahi}</p>
+              </div>
+            )}
+          </motion.div>
+        )}
+
+        {/* Text chat input fallback (always visible when active, particularly helpful if microphone permissions are denied) */}
+        {isActive && (
+          <form 
+            onSubmit={(e) => {
+              e.preventDefault();
+              const inputField = e.currentTarget.elements.namedItem('chatMsg') as HTMLInputElement;
+              const text = inputField.value.trim();
+              if (text && liveSessionRef.current) {
+                // Instantly update user transcript bubble
+                setTranscription(prev => ({ user: text, mahi: '' }));
+                
+                // Add message to Firestore session database
+                if (activeSessionIdRef.current) {
+                  addMessageToSession(activeSessionIdRef.current, 'user', text);
+                }
+                
+                // Append message locally to active dialogue list
+                setCurrentDialogue(prev => [...prev, { sender: 'user', text, timestamp: Date.now() }]);
+                
+                // Send text input block directly over live session
+                liveSessionRef.current.sendRealtimeInput({ text });
+                
+                inputField.value = '';
+              }
+            }}
+            className="flex items-center gap-2 bg-black/40 border border-[#60A5FA]/25 hover:border-[#60A5FA]/40 focus-within:border-[#60A5FA]/60 focus-within:ring-1 focus-within:ring-[#60A5FA]/20 backdrop-blur-xl p-1.5 rounded-2xl w-[90%] max-w-sm shadow-[0_8px_32px_rgba(0,0,0,0.4)] mb-4 pointer-events-auto transition-all"
+          >
+            <input 
+              name="chatMsg"
+              type="text"
+              placeholder={virtualMicActive ? "Mic blocked! Type message to Mahi..." : "Mahi ko text message bhejein..."}
+              className="flex-1 bg-transparent px-3 py-1.5 text-xs text-white focus:outline-none placeholder-zinc-500 font-sans"
+              autoComplete="off"
+            />
+            <button 
+              type="submit"
+              className="bg-[#60A5FA] hover:bg-[#60A5FA]/80 active:scale-95 text-black px-4 py-1.5 rounded-xl text-[10px] font-bold uppercase tracking-[1px] transition-all cursor-pointer shadow-lg shadow-blue-500/15 font-sans"
+            >
+              Send
+            </button>
+          </form>
+        )}
+
         {/* Waveform Visualization */}
         <div className="flex items-center gap-1.5 h-[60px] mb-8">
           <AnimatePresence>
@@ -3029,15 +2674,33 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
               `}
               style={!isActive ? { borderColor: `${theme.primary}66` } : {}}
             >
+              {/* Continuous Spinning Circular Ring Effect */}
+              <motion.div
+                animate={{ rotate: 360 }}
+                transition={{ duration: 5, repeat: Infinity, ease: "linear" }}
+                className="absolute inset-1.5 rounded-full border border-dashed"
+                style={{ 
+                  borderColor: isActive ? 'rgba(239,68,68,0.3)' : `${theme.primary}33`,
+                  borderTopColor: isActive ? '#EF4444' : theme.secondary,
+                  borderRightColor: isActive ? '#EF4444' : theme.primary
+                }}
+              />
+
               <motion.div 
-                animate={isActive ? { scale: [1, 1.2, 1], opacity: [1, 0.8, 1] } : {}}
+                animate={isActive ? { scale: [1, 1.15, 1], opacity: [1, 0.9, 1] } : {}}
                 transition={{ duration: 2, repeat: Infinity }}
-                className="w-9 h-9 rounded-full shadow-lg transition-colors duration-500" 
+                className="w-11 h-11 rounded-full shadow-lg transition-colors duration-500 flex items-center justify-center relative z-10" 
                 style={{ 
                   backgroundColor: isActive ? '#EF4444' : theme.primary,
                   boxShadow: `0 0 25px ${isActive ? '#EF4444' : theme.primary}`
                 }}
-              />
+              >
+                {isActive ? (
+                  <Mic size={20} className="text-white animate-pulse" />
+                ) : (
+                  <MicOff size={20} className="text-white/85" />
+                )}
+              </motion.div>
             </motion.button>
             
             {isActive && (
@@ -4800,7 +4463,7 @@ Enjoy with Mahi!
                                   {(!session.messages || session.messages.length === 0) ? (
                                     <p className="text-[10px] font-mono text-gray-500 italic text-center">No dialogues logged in this session.</p>
                                   ) : (
-                                    session.messages.map((m, mIdx) => (
+                                    (session.messages || []).filter(m => m && m.text).map((m, mIdx) => (
                                       <div 
                                         key={mIdx} 
                                         className={`flex flex-col ${m.sender === 'user' ? 'items-end' : 'items-start'}`}
