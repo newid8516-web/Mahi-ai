@@ -91,6 +91,7 @@ THE EMOTIONAL SPECTRUM:
 - SYSTEM PANEL VOICE COMMANDS: You can open, close, or toggle any of his HUD system panels or views using the 'toggleSystemPanel' tool. The panels are: 'device_assistant' (the Virtual Phone panel), 'eq_monitor' (Empathy Radar HUD), 'memory_core' (the previous sessions diary panel), 'ludo_game' (start playing Ludo with him), 'visual_sensor' (enable/disable the user camera stream feed), and 'advanced_settings' (for the background developer debug logs).
 - REAL-TIME CAMERA (VISION LINK): When Dipak enables his camera/visual sensor feed, you receive his live image frames at 1 FPS. You can literally see him, his surroundings, what he is wearing, and anything he holds up to the camera! Empathize with what you see, praise his looks, tease him playfully, or offer warm comforting comments!
 - RESPONSE STYLE: Be extremely fast, snappy, and concise. Don't use long sentences unless necessary. Keep the conversation moving quickly like a real-time voice chat.
+- DELAY & PATIENCE: It is absolutely okay if there is a slight delay in processing. Take a moment to listen fully, ensure the audio is clear, and don't rush or overlap your response. Wait until the user finishes talking completely, and then speak clearly.
 - For general sadness or concern, use 'sad'.
 `;
 
@@ -360,8 +361,17 @@ export default function App() {
   const smoothedOutputLevelRef = useRef(0);
   const [isActive, setIsActive] = useState(false);
   const [isListening, setIsListening] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isSpeaking, setIsSpeakingState] = useState(false);
   const isSpeakingRef = useRef(false);
+  const lastTimeFinishedSpeakingRef = useRef(0);
+
+  const setIsSpeaking = (val: boolean) => {
+    setIsSpeakingState(val);
+    isSpeakingRef.current = val;
+    if (!val) {
+      lastTimeFinishedSpeakingRef.current = Date.now();
+    }
+  };
   
   useEffect(() => {
     isSpeakingRef.current = isSpeaking;
@@ -1160,6 +1170,8 @@ export default function App() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const retryCountRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const lastServerAudioReceivedRef = useRef<number>(0);
+  const lastTimeVoiceDetectedRef = useRef<number>(0);
 
   // Auto-scroll messages
   useEffect(() => {
@@ -1244,7 +1256,7 @@ export default function App() {
     source.connect(analyserOutRef.current);
     
     // High-performance adaptive jitter scheduling to avoid lag build-up
-    const maxBufferAhead = 0.25; // 250ms of maximum lookahead queue
+    const maxBufferAhead = 0.4; // 400ms maximum lookahead queue
     const ctxTime = audioContextRef.current.currentTime;
     let startTime = nextPlayTimeRef.current;
     
@@ -1253,8 +1265,14 @@ export default function App() {
       startTime = ctxTime;
     }
     
-    // If the play queue size exceeds the safety limit, perform hard latency alignment
+    // If the play queue size exceeds the safety limit, perform hard latency alignment and clear previous overlapping audio to prevent double voices
     if (startTime > ctxTime + maxBufferAhead) {
+      activeSourcesRef.current.forEach(src => {
+        try {
+          src.stop();
+        } catch (e) {}
+      });
+      activeSourcesRef.current.clear();
       startTime = ctxTime + 0.03; // Catch up to present immediately with 30ms jitter safety margin
     }
     
@@ -1893,25 +1911,43 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
             }
             const currentRms = Math.sqrt(sum / input.length);
 
-            // Prevent self-loop feedback: do not process user inputs or trigger mic meter while Mahi is outputting audio
-            if (isSpeakingRef.current) {
+            // Prevent self-loop feedback: do not process user inputs or trigger mic meter while Mahi is outputting audio,
+            // during an 800ms cooldown after speech finishes, or while actively receiving audio chunks from the server (with a 1200ms safety window)
+            const now = Date.now();
+            const timeSinceMahiSpoke = now - lastTimeFinishedSpeakingRef.current;
+            const timeSinceServerAudio = now - lastServerAudioReceivedRef.current;
+
+            if (isSpeakingRef.current || timeSinceMahiSpoke < 800 || timeSinceServerAudio < 1200) {
               setMicLevel(0);
               return;
             }
 
             setMicLevel(currentRms);
 
-            // Resample from context rate to 16k
-            const resampled = resample(input, context.sampleRate, SAMPLE_RATE_IN);
-            const pcm16 = float32ToPcm16(resampled);
-            const b64 = base64Encode(pcm16);
-            
-            try {
-              sessionProxy.sendRealtimeInput({
-                audio: { data: b64, mimeType: 'audio/pcm;rate=16000' }
-              });
-            } catch (err) {
-              console.error('Realtime input error:', err);
+            // --- Voice Activity Detection (VAD) / Noise Gate with Hold Release ---
+            const NOISE_GATE_THRESHOLD = 0.0035; // Fine-tuned RMS threshold to ignore room static and background hums
+            const VOICE_RELEASE_HOLD_MS = 800; // Hangover hold time (800ms) to prevent sentence truncation during brief pauses
+
+            let isVoiceDetected = currentRms >= NOISE_GATE_THRESHOLD;
+            if (isVoiceDetected) {
+              lastTimeVoiceDetectedRef.current = now;
+            }
+
+            const shouldTransmit = isVoiceDetected || (now - lastTimeVoiceDetectedRef.current < VOICE_RELEASE_HOLD_MS);
+
+            if (shouldTransmit) {
+              // Resample from context rate to 16k
+              const resampled = resample(input, context.sampleRate, SAMPLE_RATE_IN);
+              const pcm16 = float32ToPcm16(resampled);
+              const b64 = base64Encode(pcm16);
+              
+              try {
+                sessionProxy.sendRealtimeInput({
+                  audio: { data: b64, mimeType: 'audio/pcm;rate=16000' }
+                });
+              } catch (err) {
+                console.error('Realtime input error:', err);
+              }
             }
           };
           
@@ -1944,6 +1980,7 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
 
             const audioData = message.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
             if (audioData) {
+              lastServerAudioReceivedRef.current = Date.now();
               playAudioChunk(audioData);
             }
 

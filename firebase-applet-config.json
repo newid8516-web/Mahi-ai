@@ -6,5 +6,6 @@
   "firestoreDatabaseId": "ai-studio-b1eac90b-2c3a-4177-bee4-0392f86a9112",
   "storageBucket": "hidef-fire-drtgb.firebasestorage.app",
   "messagingSenderId": "330448798916",
-  "measurementId": ""
+  "measurementId": "",
+  "oAuthClientId": "330448798916-o187l4j02vl9uop9oioa49pibjpvfud3.apps.googleusercontent.com"
 }

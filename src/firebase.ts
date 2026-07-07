@@ -13,13 +13,11 @@ try {
   console.warn('Could not set firestore log level:', e);
 }
 
-// Initialize Firestore with the dedicated database ID and long polling
-const db = initializeFirestore(app, {
-  experimentalForceLongPolling: true
-}, firebaseConfig.firestoreDatabaseId || '(default)');
+// Initialize Firestore with the dedicated database ID
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 const auth = getAuth(app);
 
-export { app, db, auth };
+export { app, auth };
 
 
