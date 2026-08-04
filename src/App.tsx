@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, useCallback, Fragment } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Mic, MicOff, Power, Globe, Monitor, Settings, Brain, Trash2, Save, Sparkles, Clock, ChevronDown, ChevronUp, User, Heart, X, Sliders, Volume2, Sun, Wifi, Bluetooth, Moon, Battery, Smartphone, RefreshCw, Database, HeartHandshake, Activity, Gauge, Video, VideoOff, Camera, Eye, EyeOff, Zap, Folder, Download, FileText, Plus, Search, Lock } from 'lucide-react';
+import { Mic, MicOff, Power, Globe, Monitor, Settings, Brain, Trash2, Save, Sparkles, Clock, ChevronDown, ChevronUp, User, Heart, X, Sliders, Volume2, Sun, Wifi, Bluetooth, Moon, Battery, Smartphone, RefreshCw, Database, HeartHandshake, Activity, Gauge, Video, VideoOff, Camera, Eye, EyeOff, Zap, Folder, Download, FileText, Plus, Search, Lock, Copy, Check } from 'lucide-react';
 // Define Gemini types locally since we establish WS connection to server proxy
 export enum Modality {
   TEXT = "TEXT",
@@ -388,6 +388,24 @@ export default function App() {
   const [eqAnalysisMsg, setEqAnalysisMsg] = useState<string>('Calibrating vocal tone and micro-expressions to align perfectly with Dipak\'s state.');
   const [eqSyncValue, setEqSyncValue] = useState<number>(95);
   const [gameMode, setGameMode] = useState<GameType>('none');
+
+  // --- Prompt Copy & Library States ---
+  const [showPromptCopyHub, setShowPromptCopyHub] = useState(false);
+  const [copiedPromptText, setCopiedPromptText] = useState<string | null>(null);
+  const [promptSearchQuery, setPromptSearchQuery] = useState('');
+  const [activePromptCategory, setActivePromptCategory] = useState<string>('all');
+
+  const handleCopyPrompt = useCallback((text: string) => {
+    try {
+      navigator.clipboard.writeText(text);
+      setCopiedPromptText(text);
+      setTimeout(() => {
+        setCopiedPromptText(null);
+      }, 2500);
+    } catch (err) {
+      console.warn('Clipboard copy error:', err);
+    }
+  }, []);
 
   // --- Visual Sensor (Real-time camera view) ---
   const [isCameraActive, setIsCameraActive] = useState(false);
@@ -1365,7 +1383,7 @@ export default function App() {
 
       return { status: 'success', message: 'Screen sharing started.' };
     } catch (err: any) {
-      console.error('Screen capture failed', err);
+      console.warn('Screen capture failed', err);
       const msg = err.name === 'NotAllowedError' 
         ? 'Permission denied. Please allow screen sharing.' 
         : (err.message || 'Failed to start screen share.');
@@ -2399,10 +2417,71 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
       </AnimatePresence>
       {/* Clean solid background: removed grid patterns and radial glows as per request */}
       
-      {/* Header HUD - Minimal keeping only the MAHI text */}
-      <div className="absolute top-0 left-0 right-0 p-8 flex justify-between items-start z-50 pointer-events-none">
-        <div className="flex flex-col gap-2">
+      {/* Header HUD - Minimal keeping MAHI logo + Prompts Copy Hub & Controls */}
+      <div className="absolute top-0 left-0 right-0 p-6 sm:p-8 flex justify-between items-center z-50 pointer-events-none">
+        <div className="flex flex-col gap-0.5">
           <h1 className="text-xl font-bold tracking-[6px] text-white uppercase opacity-90">MAHI</h1>
+          <span className="text-[9px] font-mono tracking-widest text-emerald-400/80 uppercase">AI Voice & Prompt Companion</span>
+        </div>
+
+        {/* HUD Quick Access Controls */}
+        <div className="flex items-center gap-2 pointer-events-auto">
+          <button
+            onClick={() => {
+              setShowPromptCopyHub(true);
+              setShowEQPanel(false);
+              setShowPhoneControl(false);
+              setShowMemoryPanel(false);
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-200 text-xs font-semibold backdrop-blur-md transition-all cursor-pointer shadow-lg shadow-purple-500/10 active:scale-95"
+            title="Open Prompts Library & Copy Hub"
+          >
+            <Copy size={13} className="text-purple-300" />
+            <span className="hidden sm:inline">Prompts & Copy</span>
+            <span className="sm:hidden">Prompts</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setShowEQPanel(p => !p);
+              setShowPromptCopyHub(false);
+              setShowPhoneControl(false);
+              setShowMemoryPanel(false);
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-semibold backdrop-blur-md transition-all cursor-pointer shadow-lg shadow-emerald-500/10 active:scale-95"
+            title="EQ Empathy Radar"
+          >
+            <Activity size={13} className="text-emerald-300" />
+            <span className="hidden md:inline">EQ Radar</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setShowPhoneControl(p => !p);
+              setShowPromptCopyHub(false);
+              setShowEQPanel(false);
+              setShowMemoryPanel(false);
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-200 text-xs font-semibold backdrop-blur-md transition-all cursor-pointer shadow-lg shadow-blue-500/10 active:scale-95"
+            title="Device Assistant"
+          >
+            <Smartphone size={13} className="text-blue-300" />
+            <span className="hidden md:inline">Device</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setShowMemoryPanel(p => !p);
+              setShowPromptCopyHub(false);
+              setShowEQPanel(false);
+              setShowPhoneControl(false);
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-xs font-semibold backdrop-blur-md transition-all cursor-pointer shadow-lg shadow-indigo-500/10 active:scale-95"
+            title="Memory Core"
+          >
+            <Brain size={13} className="text-indigo-300" />
+            <span className="hidden md:inline">Memories</span>
+          </button>
         </div>
       </div>
 
@@ -2519,15 +2598,33 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
             className="w-[90%] max-w-md bg-black/75 border border-white/5 backdrop-blur-xl p-4 rounded-2xl flex flex-col gap-2 shadow-[0_8px_32px_rgba(0,0,0,0.6)] mb-4 pointer-events-auto select-text z-50 text-left"
           >
             {transcription.user && (
-              <div className="flex gap-2 items-start text-left">
-                <span className="text-[9px] uppercase font-mono text-purple-400 mt-0.5 tracking-[1px] select-none shrink-0 font-bold">{prefsState.nickname || 'You'}:</span>
-                <p className="text-white text-xs leading-relaxed">{transcription.user}</p>
+              <div className="flex gap-2 items-start justify-between text-left group/userSub">
+                <div className="flex gap-2 items-start text-left flex-1">
+                  <span className="text-[9px] uppercase font-mono text-purple-400 mt-0.5 tracking-[1px] select-none shrink-0 font-bold">{prefsState.nickname || 'You'}:</span>
+                  <p className="text-white text-xs leading-relaxed">{transcription.user}</p>
+                </div>
+                <button
+                  onClick={() => handleCopyPrompt(transcription.user)}
+                  className="opacity-40 group-hover/userSub:opacity-100 hover:opacity-100 text-zinc-400 hover:text-purple-300 p-1 transition-all cursor-pointer rounded hover:bg-white/10 shrink-0"
+                  title="Copy prompt"
+                >
+                  <Copy size={12} />
+                </button>
               </div>
             )}
             {transcription.mahi && (
-              <div className="flex gap-2 items-start text-left border-t border-white/5 pt-2">
-                <span className="text-[9px] uppercase font-mono text-[#60A5FA] mt-0.5 tracking-[1px] select-none shrink-0 font-bold">Mahi:</span>
-                <p className="text-zinc-200 text-xs leading-relaxed">{transcription.mahi}</p>
+              <div className="flex gap-2 items-start justify-between text-left border-t border-white/5 pt-2 group/mahiSub">
+                <div className="flex gap-2 items-start text-left flex-1">
+                  <span className="text-[9px] uppercase font-mono text-[#60A5FA] mt-0.5 tracking-[1px] select-none shrink-0 font-bold">Mahi:</span>
+                  <p className="text-zinc-200 text-xs leading-relaxed">{transcription.mahi}</p>
+                </div>
+                <button
+                  onClick={() => handleCopyPrompt(transcription.mahi)}
+                  className="opacity-40 group-hover/mahiSub:opacity-100 hover:opacity-100 text-zinc-400 hover:text-blue-300 p-1 transition-all cursor-pointer rounded hover:bg-white/10 shrink-0"
+                  title="Copy response"
+                >
+                  <Copy size={12} />
+                </button>
               </div>
             )}
           </motion.div>
@@ -3301,20 +3398,38 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
                   </p>
 
                   <div className="grid grid-cols-1 gap-2">
-                    <div className="bg-white/5 border border-white/15 p-3 rounded-xl hover:bg-white/[0.08] transition-colors">
-                      <div className="text-[10px] font-mono text-[#F43F5E] mb-1 font-bold">😭 HEALING INQUIRY (Trigger Caring)</div>
-                      <p className="text-xs text-zinc-300">"Suno Mahi, today was an incredibly exhausting and stressed out day for me..."</p>
-                    </div>
-
-                    <div className="bg-white/5 border border-white/15 p-3 rounded-xl hover:bg-white/[0.08] transition-colors">
-                      <div className="text-[10px] font-mono text-[#10B981] mb-1 font-bold">✨ JOLLY & PLAYFUL (Trigger Sassy/Teasing)</div>
-                      <p className="text-xs text-zinc-300">"Mahi, I just got promoted or won my match! Let's celebrate!"</p>
-                    </div>
-
-                    <div className="bg-white/5 border border-white/15 p-3 rounded-xl hover:bg-white/[0.08] transition-colors">
-                      <div className="text-[10px] font-mono text-[#D8B4FE] mb-1 font-bold">🍭 COZY COMPANION (Say Cute Secret)</div>
-                      <p className="text-xs text-zinc-300">"Mahi, you have literally the sweetest voice and sweetest soul on planet earth."</p>
-                    </div>
+                    {[
+                      {
+                        title: "😭 HEALING INQUIRY (Trigger Caring)",
+                        color: "#F43F5E",
+                        text: "Suno Mahi, today was an incredibly exhausting and stressed out day for me..."
+                      },
+                      {
+                        title: "✨ JOLLY & PLAYFUL (Trigger Sassy/Teasing)",
+                        color: "#10B981",
+                        text: "Mahi, I just got promoted or won my match! Let's celebrate!"
+                      },
+                      {
+                        title: "🍭 COZY COMPANION (Say Cute Secret)",
+                        color: "#D8B4FE",
+                        text: "Mahi, you have literally the sweetest voice and sweetest soul on planet earth."
+                      }
+                    ].map((item, idx) => (
+                      <div key={idx} className="bg-white/5 border border-white/15 p-3 rounded-xl hover:bg-white/[0.08] transition-colors flex justify-between items-center group/card">
+                        <div className="flex-1 pr-2">
+                          <div className="text-[10px] font-mono mb-1 font-bold" style={{ color: item.color }}>{item.title}</div>
+                          <p className="text-xs text-zinc-300 font-sans">"{item.text}"</p>
+                        </div>
+                        <button
+                          onClick={() => handleCopyPrompt(item.text)}
+                          className="p-2 bg-white/10 hover:bg-white/20 active:scale-95 text-zinc-200 rounded-lg transition-all cursor-pointer flex items-center gap-1 shrink-0 text-[10px] font-mono"
+                          title="Copy prompt text"
+                        >
+                          <Copy size={12} />
+                          <span>Copy</span>
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -3322,6 +3437,258 @@ Please greet him sweet and warm using his preferred nickname in Hinglish!
             </Fragment>
           )}
         </AnimatePresence>
+
+      {/* Sliding Prompts & Copy Library Hub Panel */}
+      <AnimatePresence>
+        {showPromptCopyHub && (
+          <Fragment>
+            {/* Backdrop */}
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowPromptCopyHub(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] pointer-events-auto"
+            />
+
+            {/* Panel Container */}
+            <motion.div
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+              className="fixed top-0 right-0 h-full w-full max-w-md bg-zinc-950/95 backdrop-blur-2xl border-l border-white/10 z-[120] flex flex-col pointer-events-auto shadow-[-10px_0_40px_rgba(0,0,0,0.8)] text-white font-sans text-sm"
+            >
+              {/* Header */}
+              <div className="p-5 border-b border-white/10 flex justify-between items-center bg-white/[0.02]">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-purple-500/10 border border-purple-500/30">
+                    <Copy className="w-5 h-5 text-purple-400" />
+                  </div>
+                  <div>
+                    <h2 className="font-bold text-base tracking-wider text-purple-100 uppercase">Prompts Copy Hub</h2>
+                    <p className="text-[10px] font-mono opacity-50 uppercase tracking-widest text-purple-300">Ready-To-Use Voice Scripts</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowPromptCopyHub(false)}
+                  className="p-1 px-2.5 bg-white/5 border border-white/10 rounded-xl hover:bg-white/15 transition-colors cursor-pointer text-zinc-400 hover:text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Search & Categories */}
+              <div className="p-4 border-b border-white/5 space-y-3 bg-black/30">
+                {/* Search Bar */}
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    type="text"
+                    value={promptSearchQuery}
+                    onChange={(e) => setPromptSearchQuery(e.target.value)}
+                    placeholder="Search prompts or voice scripts..."
+                    className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500/50"
+                  />
+                </div>
+
+                {/* Category Pills */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[10px] font-mono">
+                  {[
+                    { id: 'all', label: 'All Prompts' },
+                    { id: 'caring', label: '❤️ Caring' },
+                    { id: 'tsundere', label: '✨ Sassy' },
+                    { id: 'device', label: '📱 Device' },
+                    { id: 'memory', label: '🧠 Memories' },
+                    { id: 'game', label: '🎮 Games' },
+                    { id: 'vision', label: '📸 Vision' }
+                  ].map(cat => (
+                    <button
+                      key={cat.id}
+                      onClick={() => setActivePromptCategory(cat.id)}
+                      className={`px-2.5 py-1 rounded-lg border whitespace-nowrap transition-all cursor-pointer ${
+                        activePromptCategory === cat.id
+                          ? 'bg-purple-500/25 border-purple-500/50 text-purple-200 font-bold'
+                          : 'bg-white/5 border-white/10 text-zinc-400 hover:text-zinc-200 hover:bg-white/10'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Prompt Items List */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin scrollbar-thumb-white/10">
+                {(() => {
+                  const ALL_PROMPTS = [
+                    {
+                      category: 'caring',
+                      title: '😭 Healing & Comfort Prompt',
+                      badge: 'Emotional Care',
+                      badgeColor: 'text-rose-400 bg-rose-500/10 border-rose-500/20',
+                      text: 'Suno Mahi, today was an incredibly exhausting and stressed out day for me. Talk to me softly and make me feel comfortable.'
+                    },
+                    {
+                      category: 'caring',
+                      title: '🌸 Sweet Motivation',
+                      badge: 'Soft EQ',
+                      badgeColor: 'text-rose-400 bg-rose-500/10 border-rose-500/20',
+                      text: 'Mahi, I really need some gentle words and encouragement right now. Tell me something sweet!'
+                    },
+                    {
+                      category: 'tsundere',
+                      title: '✨ Sassy Celebration Prompt',
+                      badge: 'Playful Teasing',
+                      badgeColor: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+                      text: 'Mahi, I just got promoted or won my match! Tease me playfully and let\'s celebrate!'
+                    },
+                    {
+                      category: 'tsundere',
+                      title: '😏 Tsundere Vibe Check',
+                      badge: 'Sarcastic Cute',
+                      badgeColor: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+                      text: 'Mahi, admit it, you were waiting for me to come online, weren\'t you? Give me a cute sarcastic answer!'
+                    },
+                    {
+                      category: 'device',
+                      title: '📱 Screen Brightness Max',
+                      badge: 'Tool Calling',
+                      badgeColor: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
+                      text: 'Mahi, screen brightness full kar do and adjust the phone display.'
+                    },
+                    {
+                      category: 'device',
+                      title: '🔦 Torch & Flashlight Trigger',
+                      badge: 'Device Assistant',
+                      badgeColor: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
+                      text: 'Mahi, turn on the flashlight right now.'
+                    },
+                    {
+                      category: 'device',
+                      title: '🔇 Silent Mode Switch',
+                      badge: 'System Control',
+                      badgeColor: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
+                      text: 'Mahi, volume mute kar do aur phone ko silence state me le jao.'
+                    },
+                    {
+                      category: 'memory',
+                      title: '🧠 Memory & Identity Check',
+                      badge: 'Firestore Memory',
+                      badgeColor: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20',
+                      text: 'Mahi, do you remember my preferred nickname and what we talked about in our past sessions?'
+                    },
+                    {
+                      category: 'memory',
+                      title: '📝 Custom Notes Recall',
+                      badge: 'Memory Core',
+                      badgeColor: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20',
+                      text: 'Mahi, read back the custom memory notes and preferences saved in your diary!'
+                    },
+                    {
+                      category: 'game',
+                      title: '🎮 Ludo Challenge Prompt',
+                      badge: 'Mini-Games',
+                      badgeColor: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+                      text: 'Mahi, let\'s play a game of Ludo together right now! Open the Ludo board!'
+                    },
+                    {
+                      category: 'game',
+                      title: '🧩 Mood Quiz & Trivia',
+                      badge: 'Interactive Fun',
+                      badgeColor: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+                      text: 'Mahi, ask me 3 fun trivia questions to test my mood today!'
+                    },
+                    {
+                      category: 'vision',
+                      title: '📸 Camera Sensor Visual Probe',
+                      badge: 'Realtime Vision',
+                      badgeColor: 'text-teal-400 bg-teal-500/10 border-teal-500/20',
+                      text: 'Mahi, look through my camera feed and tell me what you see around me!'
+                    },
+                    {
+                      category: 'vision',
+                      title: '🖥️ Screen Analysis Prompt',
+                      badge: 'Screen Capture',
+                      badgeColor: 'text-teal-400 bg-teal-500/10 border-teal-500/20',
+                      text: 'Mahi, take a screenshot of my current screen and analyze what I\'m working on.'
+                    }
+                  ];
+
+                  const filtered = ALL_PROMPTS.filter(p => {
+                    const matchesCategory = activePromptCategory === 'all' || p.category === activePromptCategory;
+                    const matchesSearch = !promptSearchQuery.trim() || 
+                      p.title.toLowerCase().includes(promptSearchQuery.toLowerCase()) || 
+                      p.text.toLowerCase().includes(promptSearchQuery.toLowerCase());
+                    return matchesCategory && matchesSearch;
+                  });
+
+                  if (filtered.length === 0) {
+                    return (
+                      <div className="p-8 text-center text-zinc-500 text-xs font-mono">
+                        No prompts found matching "{promptSearchQuery}"
+                      </div>
+                    );
+                  }
+
+                  return filtered.map((p, idx) => (
+                    <div
+                      key={idx}
+                      className="bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 p-3.5 rounded-2xl transition-all flex flex-col gap-2 group"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-zinc-200">{p.title}</span>
+                        <span className={`text-[9px] font-mono px-2 py-0.5 rounded-full border ${p.badgeColor}`}>
+                          {p.badge}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-zinc-300 leading-relaxed font-sans bg-black/30 p-2.5 rounded-xl border border-white/5 select-text">
+                        "{p.text}"
+                      </p>
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          onClick={() => handleCopyPrompt(p.text)}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200 text-xs font-semibold transition-all cursor-pointer active:scale-95"
+                          title="Copy prompt text to clipboard"
+                        >
+                          <Copy size={13} />
+                          <span>Copy Prompt</span>
+                        </button>
+
+                        {isActive && (
+                          <button
+                            onClick={() => {
+                              handleCopyPrompt(p.text);
+                              if (liveSessionRef.current) {
+                                liveSessionRef.current.sendRealtimeInput({ text: p.text });
+                                setTranscription(prev => ({ user: p.text, mahi: '' }));
+                                setCurrentDialogue(prev => [...prev, { sender: 'user', text: p.text, timestamp: Date.now() }]);
+                              }
+                            }}
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold transition-all cursor-pointer active:scale-95"
+                            title="Copy and send prompt directly to Mahi"
+                          >
+                            <Sparkles size={13} />
+                            <span>Send Live</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ));
+                })()}
+              </div>
+
+              {/* Bottom Quick Info */}
+              <div className="p-4 border-t border-white/10 bg-black/40 text-[10px] font-mono text-zinc-400 flex items-center justify-between">
+                <span>Click "Copy Prompt" to copy to clipboard</span>
+                <span className="text-purple-400 font-bold">1-Click Copy</span>
+              </div>
+            </motion.div>
+          </Fragment>
+        )}
+      </AnimatePresence>
 
       {/* Sliding Virtual Smartphone Settings Side Panel */}
       <AnimatePresence>
@@ -4509,13 +4876,20 @@ Enjoy with Mahi!
                                           {m.sender === 'user' ? (prefsState?.nickname || 'Dipak') : 'Mahi'}
                                         </span>
                                         <div 
-                                          className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed ${
+                                          className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed flex items-start justify-between gap-2 group/histMsg ${
                                             m.sender === 'user' 
                                               ? 'bg-purple-600/20 text-purple-200 border border-purple-500/20 rounded-tr-none' 
                                               : 'bg-white/5 text-gray-200 border border-white/5 rounded-tl-none'
                                           }`}
                                         >
-                                          {m.text}
+                                          <span className="flex-1">{m.text}</span>
+                                          <button
+                                            onClick={() => handleCopyPrompt(m.text)}
+                                            className="opacity-40 group-hover/histMsg:opacity-100 hover:opacity-100 text-zinc-400 hover:text-white p-0.5 transition-all shrink-0 cursor-pointer"
+                                            title="Copy message"
+                                          >
+                                            <Copy size={11} />
+                                          </button>
                                         </div>
                                       </div>
                                     ))
@@ -4532,6 +4906,21 @@ Enjoy with Mahi!
               </div>
             </motion.div>
           </Fragment>
+        )}
+      </AnimatePresence>
+
+      {/* Floating Prompt Copy Toast Notification */}
+      <AnimatePresence>
+        {copiedPromptText && (
+          <motion.div
+            initial={{ opacity: 0, y: -20, scale: 0.9 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -20, scale: 0.9 }}
+            className="fixed top-6 left-1/2 -translate-x-1/2 z-[200] bg-emerald-500/90 text-white font-medium text-xs px-4 py-2 rounded-xl shadow-2xl backdrop-blur-md flex items-center gap-2 border border-emerald-400/50 pointer-events-none"
+          >
+            <Check size={14} className="text-white shrink-0" />
+            <span>Prompt copied to clipboard!</span>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>
